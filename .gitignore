@@ -3,5 +3,6 @@
 !*/
 !*.py
 !.gitignore
-!member.bat
 !README.md
+!仕様書.md
+!member.bat
