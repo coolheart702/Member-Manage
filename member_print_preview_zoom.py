@@ -926,4 +926,6 @@ for w in [entry_name, entry_kana, entry_zip, entry_address, entry_phone]:
 #    combo_id.set(existing_ids[0])
 #    on_id_selected()
 
+combo_id.focus_set()   # 起動時にカーソルをID欄に置く
+
 root.mainloop()
