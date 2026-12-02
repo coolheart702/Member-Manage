@@ -392,8 +392,9 @@ def insert_data():
     conn.commit()
     conn.close()
 
-    refresh_all(keep_id=current_id)                # ← 変更：refresh_all() から変更
-
+#    refresh_all(keep_id=current_id)                # ← 変更：refresh_all() から変更
+     refresh_all(keep_id=current_id, clear_fields=True) # ID以外をクリア
+     
 # -------------------------------
 # 更新
 # -------------------------------
