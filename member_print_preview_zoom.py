@@ -194,7 +194,9 @@ def on_id_enter(event=None):
     if count == 0:
         # 存在しなければ何もしない
         return
-
+    
+    combo_id.set(f"{id_val:>15}")   # 表示を「先頭0なし・15桁右寄せ」に揃える
+    
     # 存在すればレコード読込
     load_record(id_val)
 
