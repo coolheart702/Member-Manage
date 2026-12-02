@@ -351,7 +351,11 @@ def validate():
     if not entry_name.get():
         messagebox.showerror("エラー","氏名必須")
         return False
-    if entry_birthday.get():
+    gender_parts = combo_gender.get().split()
+    gender_id = gender_parts[0] if gender_parts else ""
+    if gender_id not in [str(g[0]) for g in gender_data]:
+        messagebox.showerror("エラー","性別必須（1:男性 2:女性 9:その他）")
+        return False    if entry_birthday.get():
         try:
             datetime.datetime.strptime(entry_birthday.get(), "%Y-%m-%d")
         except:
