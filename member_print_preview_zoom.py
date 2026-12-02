@@ -361,7 +361,8 @@ def validate():
     gender_id = gender_parts[0] if gender_parts else ""
     if gender_id not in [str(g[0]) for g in gender_data]:
         messagebox.showerror("エラー","性別必須（1:男性 2:女性 9:その他）")
-        return False    if entry_birthday.get():
+        return False
+    if entry_birthday.get():
         try:
             datetime.datetime.strptime(entry_birthday.get(), "%Y-%m-%d")
         except:
