@@ -792,6 +792,10 @@ def on_closing():
 #        except:
 #            pass
         root.destroy()   # ← ウインドウ破棄
+    else:
+        is_closing = False                    # 終了を取りやめたので元に戻す
+        combo_id.focus_set()                  # カーソルをIDに移動
+        combo_id.selection_range(0, tk.END)   # テキストを全選択
 
 # ===============================
 # GUI構築
