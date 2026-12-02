@@ -133,9 +133,13 @@ def load_ids():
 # ID数値取得
 # -------------------------------
 def extract_id(text):
-    if not text:
+    parts = text.split() if text else []
+    if not parts:
         return ""
-    return text.strip().split()[0]
+    part = parts[0]
+    if part.isdigit():
+        return str(int(part))   # "05" → "5"、"007" → "7"（先頭の0を除く）
+    return part
 
 # -------------------------------
 # ID状態監視
