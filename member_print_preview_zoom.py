@@ -375,7 +375,7 @@ def validate():
 # -------------------------------
 def insert_data():
     if not validate(): return
-
+    current_id = extract_id(combo_id.get())        # ← 追加：登録するIDを控えておく
     conn = get_conn()
 
     conn.execute("""
@@ -392,7 +392,7 @@ def insert_data():
     conn.commit()
     conn.close()
 
-    refresh_all()
+    refresh_all(keep_id=current_id)                # ← 変更：refresh_all() から変更
 
 # -------------------------------
 # 更新
