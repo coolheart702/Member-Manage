@@ -24,6 +24,8 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfgen import canvas as pdf_canvas
+import re
 
 
 # 会員一覧の見出しと列幅（用紙の左右にはみ出さないよう明示的に指定する）
@@ -67,6 +69,179 @@ def generate_pdf(filepath, data):
     elements.append(table)
     doc.build(elements)
 
+# ===============================================================
+# 宛名葉書（縦書き）
+# ===============================================================
+
+# 葉書の大きさ（縦向き）
+POSTCARD_W, POSTCARD_H = 100*mm, 148*mm
+
+# 郵便番号枠（日本郵便の規格を基準にした値。位置は葉書の左端・上端からの距離）
+# プリンターにより数mmずれることがあるため、段階3で位置調整（mm）を追加する
+ZIP_BOX_LEFTS = [44.0, 51.0, 58.0, 65.6, 72.4, 79.2, 86.0]   # 各桁の枠の左端（mm）
+ZIP_BOX_TOP = 12.0                                          # 枠の上端（mm）
+ZIP_BOX_W, ZIP_BOX_H = 5.7, 8.0                             # 枠の幅・高さ（mm）
+ZIP_FONT_SIZE = 13                                          # 郵便番号の文字の大きさ（pt）
+
+# 住所（右側の縦書き）
+ADDR_X = 84.0                 # 1行目の中心の位置（左端からmm）
+ADDR_TOP = 27.0               # 書き始めの位置（上端からmm）
+ADDR_BOTTOM = 140.0           # 書き終わりの限界（上端からmm）
+ADDR_SIZE, ADDR_MIN_SIZE = 14, 9           # 文字の大きさ（pt）。長い住所は最小サイズまで縮める
+ADDR_LINE_GAP = 1.5           # 行の間隔（文字の大きさに対する倍率）
+ADDR_INDENT = 2               # 2行目（建物名など）の字下げ（文字数）
+
+# 氏名（中央の縦書き）
+NAME_X = 50.0                 # 中心の位置（左端からmm）
+NAME_TOP = 35.0               # 書き始めの位置（上端からmm）
+NAME_BOTTOM = 138.0           # 書き終わりの限界（上端からmm）
+NAME_SIZE, NAME_MIN_SIZE = 26, 14          # 文字の大きさ（pt）。長い氏名は最小サイズまで縮める
+
+POSTCARD_FONT = "HeiseiMin-W3"   # 段階3でフォントを選べるようにする
+POSTCARD_HONORIFIC = "様"         # 敬称（段階3で選べるようにする）
+POSTCARD_KANJI_NUMBER = True      # 住所の数字を漢数字にする（段階3で選べるようにする）
+
+PT_TO_MM = 25.4 / 72              # 1pt を mm に換算する係数
+
+# 縦書きのとき90度回転して描く文字（長音・ハイフン・括弧など）
+VERTICAL_ROTATE_CHARS = set("ー－-‐―−～〜…‥（）()「」『』【】［］[]｛｝{}〈〉《》＝=→←")
+# 縦書きのとき右上に寄せて描く文字（小さい仮名・句読点）
+VERTICAL_SHIFT_CHARS = set("ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ、。，．")
+KANJI_DIGITS = str.maketrans("0123456789", "〇一二三四五六七八九")
+
+# -------------------------------
+# 郵便番号から数字7桁を取り出す（7桁でなければ空文字）
+# -------------------------------
+def zip_digits(zipcode):
+    digits = re.sub(r"\D", "", unicodedata.normalize("NFKC", zipcode or ""))
+    return digits if len(digits) == 7 else ""
+
+# -------------------------------
+# 縦書き用に文字を整える
+# 半角カナ→全角、英数字→全角（数字は指定により漢数字）、ハイフン類→「－」
+# -------------------------------
+def to_vertical_text(text, kanji_number=False):
+    text = unicodedata.normalize("NFKC", text or "").strip()   # 半角カナ・全角英数を統一
+    text = re.sub(r"\s+", "　", text)                          # 空白は全角スペース1つにまとめる
+    text = re.sub(r"[-‐―−ｰ]", "ー", text)                      # ハイフン類を「ー」に統一（縦書きでは縦棒になる）
+    if kanji_number:
+        text = text.translate(KANJI_DIGITS)
+    # 残った半角英数字・記号を全角にする
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in text)
+
+# -------------------------------
+# 縦書きで1行描く（x_mm：行の中心、top_mm：書き始め。どちらも葉書の左端・上端からのmm）
+# -------------------------------
+def draw_vertical(c, text, x_mm, top_mm, font_name, size):
+    pitch = size * PT_TO_MM                       # 1文字分の高さ（mm）
+    cx = x_mm * mm
+    for i, ch in enumerate(text):
+        cell_top = POSTCARD_H - (top_mm + pitch * i) * mm
+        if ch == "　":
+            continue
+        if ch in VERTICAL_ROTATE_CHARS:
+            # 文字の中心で時計回りに90度回転させる
+            c.saveState()
+            c.translate(cx, cell_top - size / 2)
+            c.rotate(-90)
+            c.setFont(font_name, size)
+            c.drawCentredString(0, -size * 0.38, ch)
+            c.restoreState()
+        else:
+            dx = dy = 0
+            if ch in VERTICAL_SHIFT_CHARS:
+                dx, dy = size * 0.12, size * 0.12      # 右上に少し寄せる
+            c.setFont(font_name, size)
+            c.drawCentredString(cx + dx, cell_top - size * 0.88 + dy, ch)
+
+# -------------------------------
+# 住所を縦書きの行に分ける
+# 空白の位置で1行目（住所）と2行目（建物名など）に分け、長い場合は文字を小さくする。
+# 最小の大きさでも収まらないときは次の行へ折り返す。
+# 戻り値：(文字の大きさ, [(行の文字列, 字下げ文字数), ...])
+# -------------------------------
+def layout_address(address, kanji_number):
+    parts = (address or "").strip().split(maxsplit=1)
+    line1 = to_vertical_text(parts[0] if parts else "", kanji_number)
+    line2 = to_vertical_text(parts[1], kanji_number) if len(parts) > 1 else ""
+    avail = ADDR_BOTTOM - ADDR_TOP
+
+    def chars_per_line(size):
+        return int(avail // (size * PT_TO_MM))
+
+    need = max(len(line1), len(line2) + ADDR_INDENT if line2 else 0)
+    size = ADDR_SIZE
+    while size > ADDR_MIN_SIZE and need > chars_per_line(size):
+        size -= 0.5
+
+    n = chars_per_line(size)
+    lines = [(line1[i:i + n], 0) for i in range(0, len(line1), n)] or [("", 0)]
+    if line2:
+        m = n - ADDR_INDENT
+        lines += [(line2[i:i + m], ADDR_INDENT) for i in range(0, len(line2), m)]
+    return size, lines
+
+# -------------------------------
+# 宛名葉書のPDFを生成する（1人1ページ）
+# guides=True のときは確認用に葉書の外枠と郵便番号枠を描く（プレビュー用）
+# -------------------------------
+def generate_postcard_pdf(filepath, data, guides=False,
+                          font_name=POSTCARD_FONT, honorific=POSTCARD_HONORIFIC,
+                          kanji_number=POSTCARD_KANJI_NUMBER):
+    pdfmetrics.registerFont(UnicodeCIDFont(font_name))
+    c = pdf_canvas.Canvas(filepath, pagesize=(POSTCARD_W, POSTCARD_H))
+    c.setTitle("宛名葉書")
+
+    for row in data:
+        name, zipcode, address = row[1], row[3], row[4]
+
+        if guides:
+            c.setStrokeColor(colors.lightgrey)
+            c.setLineWidth(0.5)
+            c.rect(0.5, 0.5, POSTCARD_W - 1, POSTCARD_H - 1)
+            c.setStrokeColor(colors.red)
+            for left in ZIP_BOX_LEFTS:
+                c.rect(left * mm, POSTCARD_H - (ZIP_BOX_TOP + ZIP_BOX_H) * mm,
+                       ZIP_BOX_W * mm, ZIP_BOX_H * mm)
+            c.setStrokeColor(colors.black)
+
+        # ---- 郵便番号：枠の中央に1桁ずつ ----
+        c.setFont(font_name, ZIP_FONT_SIZE)
+        for left, digit in zip(ZIP_BOX_LEFTS, zip_digits(zipcode)):
+            x = (left + ZIP_BOX_W / 2) * mm
+            y = POSTCARD_H - (ZIP_BOX_TOP + ZIP_BOX_H / 2) * mm - ZIP_FONT_SIZE * 0.35
+            c.drawCentredString(x, y, digit)
+
+        # ---- 住所：右側に縦書き（2行目は字下げして左へ） ----
+        size, lines = layout_address(address, kanji_number)
+        for i, (text, indent) in enumerate(lines):
+            x = ADDR_X - i * size * PT_TO_MM * ADDR_LINE_GAP
+            draw_vertical(c, text, x, ADDR_TOP + indent * size * PT_TO_MM, font_name, size)
+
+        # ---- 氏名＋敬称：中央に大きく縦書き ----
+        name_text = to_vertical_text(name) + ("　" + honorific if honorific else "")
+        avail = NAME_BOTTOM - NAME_TOP
+        size = NAME_SIZE
+        while size > NAME_MIN_SIZE and len(name_text) * size * PT_TO_MM > avail:
+            size -= 0.5
+        draw_vertical(c, name_text, NAME_X, NAME_TOP, font_name, size)
+
+        c.showPage()
+    c.save()
+
+# -------------------------------
+# 葉書を印刷できない会員（郵便番号が7桁でない・住所が空）を分ける
+# 戻り値：(印刷できる会員, 印刷できない会員)
+# -------------------------------
+def split_printable_postcards(data):
+    ok, ng = [], []
+    for row in data:
+        if zip_digits(row[3]) and (row[4] or "").strip():
+            ok.append(row)
+        else:
+            ng.append(row)
+    return ok, ng
+
 # -------------------------------
 # プリンターへ送信
 # -------------------------------
@@ -82,11 +257,18 @@ def send_to_printer(filepath):
 # -------------------------------
 # 一時フォルダにPDFを生成（プレビュー・直接出力の共通処理）
 # 成功時はPDFのパス、失敗時はNoneを返す
+# kind: "list"（会員一覧） / "postcard"（宛名葉書）
+# preview=True のときはプレビュー用（葉書は確認用の枠付き）のPDFを生成する
 # -------------------------------
-def create_temp_pdf(data):
-    temp_path = os.path.join(tempfile.gettempdir(), "member_list_preview.pdf")
+def create_temp_pdf(data, kind="list", preview=False):
     try:
-        generate_pdf(temp_path, data)
+        if kind == "postcard":
+            name = "member_postcard_preview.pdf" if preview else "member_postcard.pdf"
+            temp_path = os.path.join(tempfile.gettempdir(), name)
+            generate_postcard_pdf(temp_path, data, guides=preview)
+        else:
+            temp_path = os.path.join(tempfile.gettempdir(), "member_list_preview.pdf")
+            generate_pdf(temp_path, data)
     except Exception as e:
         messagebox.showerror("エラー", f"PDF生成に失敗しました。\n{e}")
         return None
@@ -95,12 +277,12 @@ def create_temp_pdf(data):
 # -------------------------------
 # PDFの保存先を選択（キャンセル時は空文字を返す）
 # -------------------------------
-def ask_save_path(parent):
+def ask_save_path(parent, kind="list"):
     return filedialog.asksaveasfilename(
         parent=parent,
         title="PDFファイルに保存",
         defaultextension=".pdf",
-        initialfile="member_list.pdf",
+        initialfile="member_postcard.pdf" if kind == "postcard" else "member_list.pdf",
         filetypes=[("PDF ファイル", "*.pdf")])
 
 # -------------------------------
@@ -123,6 +305,20 @@ def print_pdf(src_path):
         messagebox.showinfo("完了", "プリンターへ送信しました")
         return True
     return False
+
+# -------------------------------
+# 葉書をプリンターで印刷する前の確認
+# 既定のPDFアプリの設定で印刷されるため、用紙と倍率の設定を案内する
+# -------------------------------
+def confirm_postcard_print(parent):
+    return messagebox.askokcancel(
+        "葉書の印刷",
+        "既定のプリンターと PDF アプリの設定で印刷します。\n"
+        "郵便番号の位置がずれないよう、次の設定になっているか確認してください。\n\n"
+        "・用紙：はがき\n"
+        "・倍率：100%（実際のサイズ）\n"
+        "　※「用紙に合わせる」は使わないでください\n\n"
+        "印刷しますか？", parent=parent)
 
 # -------------------------------
 # 全角文字を2桁として、表示幅が width になるよう空白で埋める
@@ -162,10 +358,8 @@ def show_print_dialog(root, data):
     kind_frame.pack(fill="x", pady=(0, 8))
     tk.Radiobutton(kind_frame, text="会員一覧（A4横）",
                    variable=kind_var, value="list").pack(side="left")
-    # 宛名葉書は次の段階で作成するため、現時点では選択できないようにしておく
-    tk.Radiobutton(kind_frame, text="宛名葉書（縦書き）※準備中",
-                   variable=kind_var, value="postcard",
-                   state="disabled").pack(side="left", padx=(20, 0))
+    tk.Radiobutton(kind_frame, text="宛名葉書（縦書き）",
+                   variable=kind_var, value="postcard").pack(side="left", padx=(20, 0))
 
     # ---- 対象 ----
     target_frame = tk.LabelFrame(body, text="対象", padx=10, pady=5)
@@ -279,25 +473,45 @@ def show_print_dialog(root, data):
             messagebox.showinfo("情報", "対象の会員がいません", parent=dlg)
             return
 
+        kind = kind_var.get()
         output = output_var.get()
+
+        # 葉書：郵便番号（7桁）か住所がない会員は印刷できないので、事前に知らせて確認する
+        if kind == "postcard":
+            rows, skipped = split_printable_postcards(rows)
+            if skipped:
+                ids = "、".join(str(r[0]) for r in skipped[:20])
+                if len(skipped) > 20:
+                    ids += " ほか"
+                if not rows:
+                    messagebox.showerror(
+                        "エラー", "郵便番号（7桁）または住所がないため、印刷できる会員がいません。\n"
+                                  f"ID：{ids}", parent=dlg)
+                    return
+                if not messagebox.askokcancel(
+                        "確認", f"{len(skipped)}名は郵便番号（7桁）または住所がないため印刷しません。\n"
+                                f"ID：{ids}\n\n残りの{len(rows)}名を印刷しますか？", parent=dlg):
+                    return
 
         # プレビューあり：選択画面を閉じてプレビュー画面へ
         if preview_var.get():
             dlg.destroy()
-            show_print_preview(root, rows, output)
+            show_print_preview(root, rows, output, kind)
             return
 
         # プレビューなし：PDFを生成してそのまま保存／印刷する
-        temp_path = create_temp_pdf(rows)
+        temp_path = create_temp_pdf(rows, kind)
         if temp_path is None:
             return
         if output == "pdf":
-            dst_path = ask_save_path(dlg)
+            dst_path = ask_save_path(dlg, kind)
             if not dst_path:
                 return          # 保存先の選択をキャンセルしたときは選択画面に戻る
             if copy_pdf(temp_path, dst_path):
                 dlg.destroy()
         else:
+            if kind == "postcard" and not confirm_postcard_print(dlg):
+                return
             if print_pdf(temp_path):
                 dlg.destroy()
 
@@ -317,19 +531,25 @@ def show_print_dialog(root, data):
 # （拡大・縮小機能、ウインドウリサイズ対応を含む）
 # output: 選択画面で選んだ出力方法（"pdf" / "printer"）。そのボタンを強調表示する
 # -------------------------------
-def show_print_preview(root, data, output="pdf"):
+def show_print_preview(root, data, output="pdf", kind="list"):
     if not data:
         messagebox.showinfo("情報", "出力する会員データがありません")
         return
 
     # 実際にPDFを生成し、そのページをそのまま画像化して表示する。
     # こうすることでプレビューとPDF出力の見た目を完全に一致させる。
-    temp_path = create_temp_pdf(data)
+    # 葉書は、表示用に確認用の枠を描いたPDFと、印刷・保存用の枠なしのPDFを別に作る。
+    temp_path = create_temp_pdf(data, kind)
     if temp_path is None:
         return
+    view_path = temp_path
+    if kind == "postcard":
+        view_path = create_temp_pdf(data, kind, preview=True)
+        if view_path is None:
+            return
 
     try:
-        pdf_doc = fitz.open(temp_path)
+        pdf_doc = fitz.open(view_path)
     except Exception as e:
         messagebox.showerror("エラー", f"PDFの読み込みに失敗しました。\n{e}")
         return
@@ -342,7 +562,8 @@ def show_print_preview(root, data, output="pdf"):
     state = {
         "page": 0,
         "photo": None,
-        "zoom": BASE_ZOOM,   # 現在の表示倍率
+        # 現在の表示倍率（葉書は小さいため150%で表示を始める）
+        "zoom": 1.5 if kind == "postcard" else BASE_ZOOM,
         "fit_mode": False,   # 「幅に合わせる」モードのON/OFF
     }
     resize_state = {"after_id": None}     # ウインドウリサイズのデバウンス用
@@ -371,6 +592,11 @@ def show_print_preview(root, data, output="pdf"):
     btn_zoom_in.pack(side="left", padx=3)
     btn_zoom_reset.pack(side="left", padx=10)
     btn_zoom_fit.pack(side="left", padx=3)
+
+    # 葉書：確認用の枠は印刷・保存されないことを表示する
+    if kind == "postcard":
+        tk.Label(win, text="※ 赤い郵便番号枠と灰色の外枠は確認用です（印刷・保存はされません）",
+                 fg="#a00000").pack(pady=(5, 0))
 
     # ---- ページ送り ----
     nav_frame = tk.Frame(win)
@@ -497,13 +723,15 @@ def show_print_preview(root, data, output="pdf"):
     action_frame.pack()
 
     def on_print_to_printer():
+        if kind == "postcard" and not confirm_postcard_print(win):
+            return          # キャンセル時はプレビューに戻る
         cancel_pending_resize()
         pdf_doc.close()  # ファイルロック解除
         if print_pdf(temp_path):
             win.destroy()
 
     def on_save_pdf():
-        filepath = ask_save_path(win)
+        filepath = ask_save_path(win, kind)
         if not filepath:
             return
         cancel_pending_resize()
