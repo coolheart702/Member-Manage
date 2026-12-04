@@ -144,7 +144,7 @@ def extract_id(text):
 # -------------------------------
 def check_id_state(event=None):
     # Enter・Tabキーを離しただけの場合は、IDが変わっていないので何もしない
-    if event is not None and event.keysym in ("Return", "KP_Enter", "Tab"):
+    if event is not None and event.keysym in ("Return", "KP_Enter", "Tab", "Shift_L", "Shift_R"):
         return
 
     # 選択したIDの行を取得
