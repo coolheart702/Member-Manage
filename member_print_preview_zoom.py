@@ -88,6 +88,13 @@ def focus_next(event):
     return "break"
 
 # --------------------------------
+# 前フィールドへフォーカス移動
+# --------------------------------
+def focus_prev(event):
+    event.widget.tk_focusPrev().focus()
+    return "break"
+
+# --------------------------------
 # コンボボックスの値を選択状態にする
 # --------------------------------
 def select_all_combobox(event):
@@ -941,6 +948,10 @@ btn_exit.grid(row=0, column=5, padx=5)
 for w in [entry_name, entry_kana, entry_zip, entry_address, entry_phone]:
     w.bind("<Return>", focus_next)
     w.bind("<Tab>", focus_next)
+
+# Shift+Tabで前のフィールドへ戻る
+for w in [combo_id, entry_name, entry_kana, entry_zip, entry_address, entry_phone, combo_gender, entry_birthday]:
+    w.bind("<Shift-Tab>", focus_prev)
 
 # Escキーで入力を中止して全項目をクリアする
 root.bind("<Escape>", lambda e: clear_all())
