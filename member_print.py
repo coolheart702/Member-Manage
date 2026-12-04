@@ -24,8 +24,10 @@ from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
 from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as pdf_canvas
 import re
+import json
 
 
 # 会員一覧の見出しと列幅（用紙の左右にはみ出さないよう明示的に指定する）
@@ -97,9 +99,31 @@ NAME_TOP = 35.0               # 書き始めの位置（上端からmm）
 NAME_BOTTOM = 138.0           # 書き終わりの限界（上端からmm）
 NAME_SIZE, NAME_MIN_SIZE = 26, 14          # 文字の大きさ（pt）。長い氏名は最小サイズまで縮める
 
-POSTCARD_FONT = "HeiseiMin-W3"   # 段階3でフォントを選べるようにする
-POSTCARD_HONORIFIC = "様"         # 敬称（段階3で選べるようにする）
-POSTCARD_KANJI_NUMBER = True      # 住所の数字を漢数字にする（段階3で選べるようにする）
+# 葉書で選べるフォント（表示名: (種類, フォント名またはファイル名, .ttcの中の番号)）
+# "cid" は reportlab 内蔵の日本語フォント（どのPCでも使えるが、PDFに埋め込まれない）
+# "ttf" は Windows のフォントフォルダにあるフォント（PDFに埋め込まれる）。PCにないものは一覧に出さない
+POSTCARD_FONT_CANDIDATES = [
+    ("MS 明朝",              "ttf", "msmincho.ttc",          0),
+    ("MS ゴシック",          "ttf", "msgothic.ttc",          0),
+    ("游明朝",               "ttf", "yumin.ttf",             0),
+    ("游ゴシック",           "ttf", "YuGothR.ttc",           0),
+    ("BIZ UD明朝",           "ttf", "BIZ-UDMinchoM.ttc",     0),
+    ("BIZ UDゴシック",       "ttf", "BIZ-UDGothicR.ttc",     0),
+    ("UD デジタル 教科書体", "ttf", "UDDigiKyokashoN-R.ttc", 0),
+    ("平成明朝（内蔵）",     "cid", "HeiseiMin-W3",          0),
+    ("平成角ゴシック（内蔵）", "cid", "HeiseiKakuGo-W5",     0),
+]
+POSTCARD_HONORIFICS = ["様", "殿", "御中", "先生", "（なし）"]   # 敬称の選択肢
+POSTCARD_OFFSET_LIMIT = 10.0      # 位置調整の上限（±mm）
+
+# 葉書の設定の初期値（設定ファイルがないとき・読めないときに使う）
+POSTCARD_DEFAULTS = {
+    "font": "MS 明朝",            # このPCにないときは一覧の先頭のフォントを使う
+    "honorific": "様",
+    "kanji_number": True,         # 住所の数字を漢数字にする
+    "offset_x": 0.0,              # 左右の位置調整（mm、＋で右へ）
+    "offset_y": 0.0,              # 上下の位置調整（mm、＋で下へ）
+}
 
 PT_TO_MM = 25.4 / 72              # 1pt を mm に換算する係数
 
@@ -182,13 +206,52 @@ def layout_address(address, kanji_number):
     return size, lines
 
 # -------------------------------
+# このPCで使える葉書用フォントの表示名の一覧（PCにあるWindowsフォント → 内蔵フォントの順）
+# -------------------------------
+def available_postcard_fonts():
+    font_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    names = []
+    for label, kind, name, _index in POSTCARD_FONT_CANDIDATES:
+        if kind == "cid" or os.path.exists(os.path.join(font_dir, name)):
+            names.append(label)
+    return names
+
+# -------------------------------
+# 表示名のフォントを reportlab に登録し、PDFで使うフォント名を返す
+# 見つからない・読み込めないときは内蔵の平成明朝を使う
+# -------------------------------
+def register_postcard_font(label):
+    for cand_label, kind, name, index in POSTCARD_FONT_CANDIDATES:
+        if cand_label != label:
+            continue
+        if kind == "cid":
+            if name not in pdfmetrics.getRegisteredFontNames():
+                pdfmetrics.registerFont(UnicodeCIDFont(name))
+            return name
+        reg_name = "Postcard-" + os.path.splitext(name)[0]
+        if reg_name in pdfmetrics.getRegisteredFontNames():
+            return reg_name
+        path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", name)
+        try:
+            pdfmetrics.registerFont(TTFont(reg_name, path, subfontIndex=index))
+            return reg_name
+        except Exception:
+            break
+    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
+    return "HeiseiMin-W3"
+
+# -------------------------------
 # 宛名葉書のPDFを生成する（1人1ページ）
 # guides=True のときは確認用に葉書の外枠と郵便番号枠を描く（プレビュー用）
+# options: 葉書の設定（font / honorific / kanji_number / offset_x / offset_y）。省略時は初期値
+# 位置調整は印字内容全体（郵便番号・住所・氏名）を動かす。確認用の枠は葉書そのものの位置なので動かさない
 # -------------------------------
-def generate_postcard_pdf(filepath, data, guides=False,
-                          font_name=POSTCARD_FONT, honorific=POSTCARD_HONORIFIC,
-                          kanji_number=POSTCARD_KANJI_NUMBER):
-    pdfmetrics.registerFont(UnicodeCIDFont(font_name))
+def generate_postcard_pdf(filepath, data, guides=False, options=None):
+    opt = dict(POSTCARD_DEFAULTS, **(options or {}))
+    font_name = register_postcard_font(opt["font"])
+    honorific = "" if opt["honorific"] in ("", "（なし）") else opt["honorific"]
+    kanji_number = opt["kanji_number"]
+
     c = pdf_canvas.Canvas(filepath, pagesize=(POSTCARD_W, POSTCARD_H))
     c.setTitle("宛名葉書")
 
@@ -204,6 +267,10 @@ def generate_postcard_pdf(filepath, data, guides=False,
                 c.rect(left * mm, POSTCARD_H - (ZIP_BOX_TOP + ZIP_BOX_H) * mm,
                        ZIP_BOX_W * mm, ZIP_BOX_H * mm)
             c.setStrokeColor(colors.black)
+
+        # 位置調整（＋で右・下へ。PDFの座標は上が＋なので上下は符号を反転する）
+        c.saveState()
+        c.translate(opt["offset_x"] * mm, -opt["offset_y"] * mm)
 
         # ---- 郵便番号：枠の中央に1桁ずつ ----
         c.setFont(font_name, ZIP_FONT_SIZE)
@@ -226,8 +293,42 @@ def generate_postcard_pdf(filepath, data, guides=False,
             size -= 0.5
         draw_vertical(c, name_text, NAME_X, NAME_TOP, font_name, size)
 
+        c.restoreState()
         c.showPage()
     c.save()
+
+# ===============================================================
+# 印刷設定の保存・読み込み
+# 設定ファイルはこのプログラムと同じフォルダの print_settings.json
+# （.gitignore により Git の管理対象外。各PCの設定として保存される）
+# ===============================================================
+SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "print_settings.json")
+
+# 選択画面の設定の初期値
+DIALOG_DEFAULTS = dict(POSTCARD_DEFAULTS, kind="list", output="pdf", preview=True)
+
+def load_print_settings():
+    settings = dict(DIALOG_DEFAULTS)
+    try:
+        with open(SETTINGS_PATH, encoding="utf-8") as f:
+            saved = json.load(f)
+        # 既知の項目で、初期値と同じ型のものだけ使う（壊れた値で動かなくなるのを防ぐ）
+        for key, default in DIALOG_DEFAULTS.items():
+            value = saved.get(key)
+            if isinstance(default, float) and isinstance(value, (int, float)) and not isinstance(value, bool):
+                settings[key] = float(value)
+            elif value is not None and type(value) is type(default):
+                settings[key] = value
+    except (OSError, ValueError, AttributeError):
+        pass        # ファイルがない・壊れているときは初期値を使う
+    return settings
+
+def save_print_settings(settings):
+    try:
+        with open(SETTINGS_PATH, "w", encoding="utf-8") as f:
+            json.dump(settings, f, ensure_ascii=False, indent=2)
+    except OSError:
+        pass        # 保存できなくても印刷は続ける
 
 # -------------------------------
 # 葉書を印刷できない会員（郵便番号が7桁でない・住所が空）を分ける
@@ -260,12 +361,12 @@ def send_to_printer(filepath):
 # kind: "list"（会員一覧） / "postcard"（宛名葉書）
 # preview=True のときはプレビュー用（葉書は確認用の枠付き）のPDFを生成する
 # -------------------------------
-def create_temp_pdf(data, kind="list", preview=False):
+def create_temp_pdf(data, kind="list", preview=False, options=None):
     try:
         if kind == "postcard":
             name = "member_postcard_preview.pdf" if preview else "member_postcard.pdf"
             temp_path = os.path.join(tempfile.gettempdir(), name)
-            generate_postcard_pdf(temp_path, data, guides=preview)
+            generate_postcard_pdf(temp_path, data, guides=preview, options=options)
         else:
             temp_path = os.path.join(tempfile.gettempdir(), "member_list_preview.pdf")
             generate_pdf(temp_path, data)
@@ -345,10 +446,13 @@ def show_print_dialog(root, data):
     dlg.grab_set()
     dlg.resizable(False, False)
 
-    kind_var    = tk.StringVar(value="list")    # 印刷の種類 list:会員一覧 / postcard:宛名葉書
-    target_var  = tk.StringVar(value="all")     # 対象 all:全員 / range:IDの範囲 / select:対象者を選ぶ
-    output_var  = tk.StringVar(value="pdf")     # 出力方法 pdf:PDF保存 / printer:プリンター印刷
-    preview_var = tk.BooleanVar(value=True)     # 出力前にプレビューを表示するか
+    # 前回の設定を読み込む（対象は毎回「全員」から始める）
+    settings = load_print_settings()
+
+    kind_var    = tk.StringVar(value=settings["kind"])       # 印刷の種類 list:会員一覧 / postcard:宛名葉書
+    target_var  = tk.StringVar(value="all")                  # 対象 all:全員 / range:IDの範囲 / select:対象者を選ぶ
+    output_var  = tk.StringVar(value=settings["output"])     # 出力方法 pdf:PDF保存 / printer:プリンター印刷
+    preview_var = tk.BooleanVar(value=settings["preview"])   # 出力前にプレビューを表示するか
 
     body = tk.Frame(dlg, padx=12, pady=10)
     body.pack(fill="both", expand=True)
@@ -356,10 +460,10 @@ def show_print_dialog(root, data):
     # ---- 印刷の種類 ----
     kind_frame = tk.LabelFrame(body, text="印刷の種類", padx=10, pady=5)
     kind_frame.pack(fill="x", pady=(0, 8))
-    tk.Radiobutton(kind_frame, text="会員一覧（A4横）",
-                   variable=kind_var, value="list").pack(side="left")
-    tk.Radiobutton(kind_frame, text="宛名葉書（縦書き）",
-                   variable=kind_var, value="postcard").pack(side="left", padx=(20, 0))
+    tk.Radiobutton(kind_frame, text="会員一覧（A4横）", variable=kind_var, value="list",
+                   command=lambda: update_postcard_state()).pack(side="left")
+    tk.Radiobutton(kind_frame, text="宛名葉書（縦書き）", variable=kind_var, value="postcard",
+                   command=lambda: update_postcard_state()).pack(side="left", padx=(20, 0))
 
     # ---- 対象 ----
     target_frame = tk.LabelFrame(body, text="対象", padx=10, pady=5)
@@ -435,6 +539,71 @@ def show_print_dialog(root, data):
 
     update_target_state()
 
+    # ---- 葉書の設定（宛名葉書のときだけ有効） ----
+    pc_frame = tk.LabelFrame(body, text="葉書の設定（宛名葉書のときだけ有効）", padx=10, pady=5)
+    pc_frame.pack(fill="x", pady=(0, 8))
+
+    font_names = available_postcard_fonts()
+    font_var = tk.StringVar(value=settings["font"] if settings["font"] in font_names else font_names[0])
+    honorific_var = tk.StringVar(value=settings["honorific"] if settings["honorific"] in POSTCARD_HONORIFICS
+                                 else POSTCARD_HONORIFICS[0])
+    kanji_var = tk.BooleanVar(value=settings["kanji_number"])
+    offset_x_var = tk.StringVar(value=f"{settings['offset_x']:.1f}")
+    offset_y_var = tk.StringVar(value=f"{settings['offset_y']:.1f}")
+
+    tk.Label(pc_frame, text="フォント").grid(row=0, column=0, sticky="w")
+    combo_font = ttk.Combobox(pc_frame, textvariable=font_var, values=font_names,
+                              state="readonly", width=24)
+    combo_font.grid(row=0, column=1, columnspan=4, sticky="w", padx=(10, 0), pady=2)
+
+    tk.Label(pc_frame, text="敬称").grid(row=1, column=0, sticky="w")
+    combo_honorific = ttk.Combobox(pc_frame, textvariable=honorific_var, values=POSTCARD_HONORIFICS,
+                                   state="readonly", width=8)
+    combo_honorific.grid(row=1, column=1, columnspan=4, sticky="w", padx=(10, 0), pady=2)
+
+    chk_kanji = tk.Checkbutton(pc_frame, text="住所の数字を漢数字にする（例：1-2-3 → 一ー二ー三）",
+                               variable=kanji_var)
+    chk_kanji.grid(row=2, column=0, columnspan=5, sticky="w")
+
+    tk.Label(pc_frame, text="位置調整").grid(row=3, column=0, sticky="w")
+    lim = POSTCARD_OFFSET_LIMIT
+    tk.Label(pc_frame, text="左右").grid(row=3, column=1, sticky="w", padx=(10, 2))
+    spin_x = tk.Spinbox(pc_frame, textvariable=offset_x_var, from_=-lim, to=lim,
+                        increment=0.1, format="%.1f", width=6, justify="right")
+    spin_x.grid(row=3, column=2, sticky="w")
+    tk.Label(pc_frame, text="mm　上下").grid(row=3, column=3, sticky="w", padx=(2, 2))
+    spin_y = tk.Spinbox(pc_frame, textvariable=offset_y_var, from_=-lim, to=lim,
+                        increment=0.1, format="%.1f", width=6, justify="right")
+    spin_y.grid(row=3, column=4, sticky="w")
+    tk.Label(pc_frame, text="mm").grid(row=3, column=5, sticky="w", padx=(2, 0))
+    tk.Label(pc_frame, text="（＋で右・下へ、－で左・上へ移動。0.1mm単位）",
+             fg="#555555").grid(row=4, column=0, columnspan=6, sticky="w")
+
+    # 会員一覧のときは葉書の設定を無効（灰色）にする
+    def update_postcard_state():
+        is_postcard = kind_var.get() == "postcard"
+        combo_state = "readonly" if is_postcard else "disabled"
+        state = "normal" if is_postcard else "disabled"
+        combo_font.config(state=combo_state)
+        combo_honorific.config(state=combo_state)
+        chk_kanji.config(state=state)
+        spin_x.config(state=state)
+        spin_y.config(state=state)
+
+    update_postcard_state()
+
+    # 位置調整の入力値を数値にする（範囲外・数値以外は None）
+    def get_offset(var, label):
+        try:
+            value = float(var.get().strip())
+        except ValueError:
+            value = None
+        if value is None or abs(value) > lim:
+            messagebox.showerror("エラー", f"位置調整（{label}）は -{lim:.1f} 〜 {lim:.1f} の数値で入力してください",
+                                 parent=dlg)
+            return None
+        return round(value, 1)
+
     # ---- 出力方法 ----
     output_frame = tk.LabelFrame(body, text="出力方法", padx=10, pady=5)
     output_frame.pack(fill="x", pady=(0, 8))
@@ -476,6 +645,23 @@ def show_print_dialog(root, data):
         kind = kind_var.get()
         output = output_var.get()
 
+        offset_x = get_offset(offset_x_var, "左右")
+        if offset_x is None:
+            return
+        offset_y = get_offset(offset_y_var, "上下")
+        if offset_y is None:
+            return
+        options = {
+            "font": font_var.get(),
+            "honorific": honorific_var.get(),
+            "kanji_number": kanji_var.get(),
+            "offset_x": offset_x,
+            "offset_y": offset_y,
+        }
+
+        # 今回の設定を保存し、次回の選択画面で同じ設定から始める
+        save_print_settings(dict(options, kind=kind, output=output, preview=preview_var.get()))
+
         # 葉書：郵便番号（7桁）か住所がない会員は印刷できないので、事前に知らせて確認する
         if kind == "postcard":
             rows, skipped = split_printable_postcards(rows)
@@ -496,11 +682,11 @@ def show_print_dialog(root, data):
         # プレビューあり：選択画面を閉じてプレビュー画面へ
         if preview_var.get():
             dlg.destroy()
-            show_print_preview(root, rows, output, kind)
+            show_print_preview(root, rows, output, kind, options)
             return
 
         # プレビューなし：PDFを生成してそのまま保存／印刷する
-        temp_path = create_temp_pdf(rows, kind)
+        temp_path = create_temp_pdf(rows, kind, options=options)
         if temp_path is None:
             return
         if output == "pdf":
@@ -531,7 +717,7 @@ def show_print_dialog(root, data):
 # （拡大・縮小機能、ウインドウリサイズ対応を含む）
 # output: 選択画面で選んだ出力方法（"pdf" / "printer"）。そのボタンを強調表示する
 # -------------------------------
-def show_print_preview(root, data, output="pdf", kind="list"):
+def show_print_preview(root, data, output="pdf", kind="list", options=None):
     if not data:
         messagebox.showinfo("情報", "出力する会員データがありません")
         return
@@ -539,12 +725,12 @@ def show_print_preview(root, data, output="pdf", kind="list"):
     # 実際にPDFを生成し、そのページをそのまま画像化して表示する。
     # こうすることでプレビューとPDF出力の見た目を完全に一致させる。
     # 葉書は、表示用に確認用の枠を描いたPDFと、印刷・保存用の枠なしのPDFを別に作る。
-    temp_path = create_temp_pdf(data, kind)
+    temp_path = create_temp_pdf(data, kind, options=options)
     if temp_path is None:
         return
     view_path = temp_path
     if kind == "postcard":
-        view_path = create_temp_pdf(data, kind, preview=True)
+        view_path = create_temp_pdf(data, kind, preview=True, options=options)
         if view_path is None:
             return
 
