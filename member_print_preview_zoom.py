@@ -759,6 +759,14 @@ def clear_form_fields():
     label_gender_name.config(text="")
 
 # -------------------------------
+# 入力中止（全項目クリア）
+# -------------------------------
+def clear_all():
+    combo_id.set("")                      # ID欄を空にする
+    check_id_state()                      # ボタンを新規入力の状態にし、ID以外の入力欄も消去する
+    combo_id.focus_set()                  # カーソルをIDに移動
+
+# -------------------------------
 # 全体更新
 # -------------------------------
 def refresh_all(keep_id=None, clear_fields=False):
@@ -913,19 +921,24 @@ btn_frame.pack(fill="x")
 btn_insert = tk.Button(btn_frame,text="登録",width=12,command=insert_data)
 btn_update = tk.Button(btn_frame,text="更新",width=12,command=update_data)
 btn_delete = tk.Button(btn_frame,text="削除",width=12,command=delete_data)
+btn_clear  = tk.Button(btn_frame,text="中止",width=12,command=clear_all)
 btn_print  = tk.Button(btn_frame,text="印刷",width=12,command=show_print_preview)
 btn_exit   = tk.Button(btn_frame,text="終了",width=12,command=on_closing)
 
 btn_insert.grid(row=0,column=0,padx=5)
 btn_update.grid(row=0,column=1,padx=5)
 btn_delete.grid(row=0,column=2,padx=5)
-btn_print.grid(row=0,column=3,padx=5)
-btn_exit.grid(row=0, column=4, padx=5)
+btn_clear.grid(row=0,column=3,padx=5)
+btn_print.grid(row=0,column=4,padx=5)
+btn_exit.grid(row=0, column=5, padx=5)
 
 # 各入力フィールドにフォーカス移動キーの動作を定義
 for w in [entry_name, entry_kana, entry_zip, entry_address, entry_phone]:
     w.bind("<Return>", focus_next)
     w.bind("<Tab>", focus_next)
+
+# Escキーで入力を中止して全項目をクリアする
+root.bind("<Escape>", lambda e: clear_all())
 
 # MEMBERテーブル先頭レコードのIDを選択状態にする
 #if existing_ids:
