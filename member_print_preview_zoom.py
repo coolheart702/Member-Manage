@@ -908,7 +908,7 @@ birthday_frame.grid(row=7, column=1, sticky="w")
 entry_birthday = tk.Entry(birthday_frame, width=15)
 entry_birthday.pack(side="left")
 entry_birthday.bind("<Return>", focus_to_id)
-entry_birthday.bind("<Tab>", focus_to_id)
+entry_birthday.bind("<Tab>", focus_next)
 
 # 生年月日入力フィールドの右側に(YYYY-MM-DD)と表示
 label_birthday_fmt = tk.Label(birthday_frame, text="(YYYY-MM-DD)", anchor="w")
@@ -940,6 +940,10 @@ for w in [entry_name, entry_kana, entry_zip, entry_address, entry_phone]:
 
 # Escキーで入力を中止して全項目をクリアする
 root.bind("<Escape>", lambda e: clear_all())
+
+# ボタンにフォーカスがあるときはEnterキーでも実行する
+for b in [btn_insert, btn_update, btn_delete, btn_clear, btn_print, btn_exit]:
+    b.bind("<Return>", lambda e: e.widget.invoke())
 
 # MEMBERテーブル先頭レコードのIDを選択状態にする
 #if existing_ids:
