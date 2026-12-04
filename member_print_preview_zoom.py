@@ -145,6 +145,10 @@ def extract_id(text):
 # ID状態監視
 # -------------------------------
 def check_id_state(event=None):
+    # Enter・Tabキーを離しただけの場合は、IDが変わっていないので何もしない
+    if event is not None and event.keysym in ("Return", "KP_Enter", "Tab"):
+        return
+
     # 選択したIDの行を取得
     selected_text = combo_id.get()
 
