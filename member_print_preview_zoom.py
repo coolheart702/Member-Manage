@@ -213,6 +213,7 @@ def on_id_selected(event=None):
 
     # 表示を右寄せ固定
     combo_id.set(f"{int(id_part):>15}")
+    check_id_state()    # ボタンの状態を更新(既存IDなら更新、削除ボタンを有効化)
 
     conn = get_conn()
     cur = conn.cursor()
