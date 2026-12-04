@@ -470,10 +470,10 @@ def fetch_member_data():
     return data
 
 # -------------------------------
-# 印刷ボタン押下時：会員データを取得してプレビュー画面を表示
+# 印刷ボタン押下時：会員データを取得して印刷選択画面を表示
 # -------------------------------
 def on_print():
-    member_print.show_print_preview(root, fetch_member_data())
+    member_print.show_print_dialog(root, fetch_member_data())
 
 # -------------------------------
 # フォームクリア
