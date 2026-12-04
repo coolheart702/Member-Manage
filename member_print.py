@@ -103,6 +103,12 @@ NAME_SIZE, NAME_MIN_SIZE = 26, 14          # 文字の大きさ（pt）。長い
 # "cid" は reportlab 内蔵の日本語フォント（どのPCでも使えるが、PDFに埋め込まれない）
 # "ttf" は Windows のフォントフォルダにあるフォント（PDFに埋め込まれる）。PCにないものは一覧に出さない
 POSTCARD_FONT_CANDIDATES = [
+    ("AR 行書体",            "ttf", "jsin00b.ttc",           0),
+    ("AR P行書体",            "ttf", "jsin00b.ttc",           1),
+    ("AR 行楷書体",          "ttf", "JSKA00H.TTC",           0),
+    ("AR 楷書体",            "ttf", "jkai00m.ttc",           0),
+    ("HG 行書体",            "ttf", "HGRGY.TTC",             0),
+    ("HG 正楷書体-PRO",      "ttf", "HGRSKP.TTF",            0),
     ("MS 明朝",              "ttf", "msmincho.ttc",          0),
     ("MS ゴシック",          "ttf", "msgothic.ttc",          0),
     ("游明朝",               "ttf", "yumin.ttf",             0),
