@@ -18,7 +18,7 @@ import shutil
 import tempfile
 import fitz  # PyMuPDF: PDFページをプレビュー画像として描画するために使用
 from PIL import Image, ImageTk
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Table
 from reportlab.lib import colors, pagesizes
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -30,46 +30,139 @@ import re
 import json
 
 
-# 会員一覧の見出しと列幅（用紙の左右にはみ出さないよう明示的に指定する）
-# 氏名・カナ・住所の幅を広げてあり、氏名・カナは折り返しをしない（住所のみ折り返す）
-PRINT_HEADERS = ["ID","氏名","カナ","〒番号","住所","電話番号","性別","生年月日"]
-PRINT_COL_WIDTHS = [14*mm, 36*mm, 52*mm, 20*mm, 86*mm, 28*mm, 12*mm, 22*mm]
-PRINT_ADDRESS_COL = 4  # PRINT_HEADERSにおける「住所」列のインデックス
+# ===============================================================
+# 会員一覧（会員名簿一覧表）
+# A4縦：1人を2行で印刷 / A4横：1人を1行で印刷。どちらも文字は10pt
+# ===============================================================
+LIST_TITLE = "会員名簿一覧表"           # 各ページのヘッダーに表示する標題
+LIST_FONT_SIZE = 10                    # 表の文字の大きさ（pt）
+LIST_LEADING = 12                      # 表の行の高さ（pt）
+LIST_CELL_PAD = 3                      # セル内の左右の余白（片側pt）
+LIST_MARGINS = dict(leftMargin=10*mm, rightMargin=8*mm, topMargin=18*mm, bottomMargin=15*mm)
+LIST_FONT_CHOICES = ["MS 明朝", "MS ゴシック"]   # 会員一覧で選べるフォント（PDFに埋め込む）
+
+# A4縦の列幅（合計192mm = 210mm - 左10mm - 右8mm）
+#   1行目：ID / 氏名 / カナ / 生年月日 / 性別
+#   2行目：〒番号 / 住所（2・3列目をつなげる） / 電話番号 / 空き
+LIST_PORTRAIT_HEADERS = [["ID", "氏名", "カナ", "生年月日", "性別"],
+                         ["〒番号", "住所", "", "電話番号", ""]]
+LIST_PORTRAIT_WIDTHS = [22*mm, 51*mm, 76*mm, 32*mm, 11*mm]
+
+# A4横の列幅（合計279mm = 297mm - 左10mm - 右8mm）
+LIST_LANDSCAPE_HEADERS = ["ID", "氏名", "カナ", "〒番号", "住所", "電話番号", "性別", "生年月日"]
+LIST_LANDSCAPE_WIDTHS = [12.3*mm, 39*mm, 57*mm, 18.9*mm, 92.3*mm, 27.8*mm, 10*mm, 21.7*mm]
+
+# 会員一覧の設定の初期値
+LIST_DEFAULTS = {
+    "list_orientation": "portrait",    # portrait:A4縦 / landscape:A4横
+    "list_font": "MS 明朝",
+}
 
 # -------------------------------
-# PDFファイル生成（プレビュー後の「印刷」「保存」共通処理）
+# このPCで会員一覧に使えるフォントの一覧（MS 明朝・MS ゴシックがないPCでは内蔵の平成明朝）
 # -------------------------------
-def generate_pdf(filepath, data):
-    # 列数が多く住所など長い項目もあるため、横向き(landscape)のA4を使用し、
-    # 各列の幅を明示的に指定することで用紙の左右からはみ出さないようにする。
-    # 住所のみ列幅に収まるよう自動的に折り返して表示し、氏名・カナは折り返しをしない。
-    page_size = pagesizes.landscape(pagesizes.A4)
-    doc = SimpleDocTemplate(filepath, pagesize=page_size,
-                             leftMargin=15*mm, rightMargin=10*mm,
-                             topMargin=15*mm, bottomMargin=10*mm)
+def available_list_fonts():
+    installed = available_postcard_fonts()
+    return [f for f in LIST_FONT_CHOICES if f in installed] or ["平成明朝（内蔵）"]
 
-    pdfmetrics.registerFont(UnicodeCIDFont("HeiseiMin-W3"))
-    title_style   = ParagraphStyle(name="Title",   fontName="HeiseiMin-W3", fontSize=12)
-    address_style = ParagraphStyle(name="Address", fontName="HeiseiMin-W3", fontSize=9, leading=11)
+# -------------------------------
+# 各ページにヘッダー（標題）とフッター（n / N ページ）を描くキャンバスを作る
+# 総ページ数は最後まで作らないと分からないため、全ページを一度ためてから書き込む
+# -------------------------------
+def make_numbered_canvas(font_name, title):
+    class NumberedCanvas(pdf_canvas.Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._saved_pages = []
 
-    def to_cell(col_index, value):
-        text = "" if value is None else str(value)
-        if col_index == PRINT_ADDRESS_COL:
-            return Paragraph(text, address_style)  # 住所のみ折り返しを許可する
-        return text  # 氏名・カナ等は折り返しをしないプレーン文字列のまま表示する
+        def showPage(self):
+            self._saved_pages.append(dict(self.__dict__))
+            self._startPage()
 
-    body_rows = [[to_cell(i, v) for i, v in enumerate(row)] for row in data]
+        def save(self):
+            total = len(self._saved_pages)
+            for page_state in self._saved_pages:
+                self.__dict__.update(page_state)
+                width, height = self._pagesize
+                self.setFont(font_name, 14)
+                self.drawCentredString(width / 2, height - 12*mm, title)
+                self.setFont(font_name, 9)
+                self.drawCentredString(width / 2, 8*mm, f"{self._pageNumber} / {total} ページ")
+                super().showPage()
+            super().save()
+    return NumberedCanvas
 
-    elements = [Paragraph("会員一覧", title_style), Spacer(1, 10)]
-    table = Table([PRINT_HEADERS] + body_rows, colWidths=PRINT_COL_WIDTHS, repeatRows=1)
-    table.setStyle([
-        ("GRID",(0,0),(-1,-1),0.5,colors.black),
-        ("FONTNAME",(0,0),(-1,-1),"HeiseiMin-W3"),
-        ("FONTSIZE",(0,0),(-1,-1),9),
-        ("VALIGN",(0,0),(-1,-1),"MIDDLE"),
-        ])
-    elements.append(table)
-    doc.build(elements)
+# -------------------------------
+# 会員一覧のPDFを生成する
+# options: 会員一覧の設定（list_orientation / list_font）。省略時は初期値
+# 氏名・カナ・住所・性別は、列幅を超えるときはセルの中で折り返す
+# -------------------------------
+def generate_pdf(filepath, data, options=None):
+    opt = dict(LIST_DEFAULTS, **(options or {}))
+    font_name = register_pdf_font(opt["list_font"])
+    cell_style = ParagraphStyle(name="ListCell", fontName=font_name,
+                                fontSize=LIST_FONT_SIZE, leading=LIST_LEADING)
+
+    def text(value):                    # そのまま表示する値（ID・郵便番号・電話番号・生年月日）
+        return "" if value is None else str(value)
+
+    def para(value):                    # 折り返しを許可する値（& < > は文字として表示されるよう変換）
+        return Paragraph(xml_escape(text(value)), cell_style)
+
+    style = [
+        ("FONTNAME", (0, 0), (-1, -1), font_name),
+        ("FONTSIZE", (0, 0), (-1, -1), LIST_FONT_SIZE),
+        ("LEADING", (0, 0), (-1, -1), LIST_LEADING),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), LIST_CELL_PAD),
+        ("RIGHTPADDING", (0, 0), (-1, -1), LIST_CELL_PAD),
+        ("TOPPADDING", (0, 0), (-1, -1), 2),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2),
+        ("BOX", (0, 0), (-1, -1), 0.8, colors.black),
+        ("INNERGRID", (0, 0), (-1, -1), 0.3, colors.grey),
+    ]
+
+    if opt["list_orientation"] == "landscape":
+        page_size = pagesizes.landscape(pagesizes.A4)
+        rows = [LIST_LANDSCAPE_HEADERS]
+        for r in data:
+            rows.append([text(r[0]), para(r[1]), para(r[2]), text(r[3]),
+                         para(r[4]), text(r[5]), para(r[6]), text(r[7])])
+        widths = LIST_LANDSCAPE_WIDTHS
+        header_rows = 1
+    else:
+        page_size = pagesizes.A4
+        rows = [list(row) for row in LIST_PORTRAIT_HEADERS]
+        style.append(("SPAN", (1, 1), (2, 1)))                   # 見出しの「住所」を2列分に
+        for r in data:
+            i = len(rows)
+            rows.append([text(r[0]), para(r[1]), para(r[2]), text(r[7]), para(r[6])])
+            rows.append([text(r[3]), para(r[4]), "", text(r[5]), ""])
+            style += [
+                ("SPAN", (1, i + 1), (2, i + 1)),                # 住所を2列分に
+                ("NOSPLIT", (0, i), (-1, i + 1)),                # 1人分の2行をページの境目で分けない
+                ("LINEABOVE", (0, i), (-1, i), 0.8, colors.black),   # 1人ごとの区切りを太線に
+            ]
+        widths = LIST_PORTRAIT_WIDTHS
+        header_rows = 2
+
+    # 見出し行：薄い灰色の背景、下に太線。各ページの先頭に繰り返す
+    style += [
+        ("BACKGROUND", (0, 0), (-1, header_rows - 1), colors.HexColor("#eeeeee")),
+        ("LINEBELOW", (0, header_rows - 1), (-1, header_rows - 1), 0.8, colors.black),
+    ]
+
+    table = Table(rows, colWidths=widths, repeatRows=header_rows)
+    table.setStyle(style)
+
+    doc = SimpleDocTemplate(filepath, pagesize=page_size, title=LIST_TITLE, **LIST_MARGINS)
+    doc.build([table], canvasmaker=make_numbered_canvas(font_name, LIST_TITLE))
+
+# -------------------------------
+# Paragraph の書式記号（& < >）を文字として表示されるように変換する
+# -------------------------------
+def xml_escape(value):
+    return value.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 # ===============================================================
 # 宛名葉書（縦書き）
@@ -226,7 +319,7 @@ def available_postcard_fonts():
 # 表示名のフォントを reportlab に登録し、PDFで使うフォント名を返す
 # 見つからない・読み込めないときは内蔵の平成明朝を使う
 # -------------------------------
-def register_postcard_font(label):
+def register_pdf_font(label):
     for cand_label, kind, name, index in POSTCARD_FONT_CANDIDATES:
         if cand_label != label:
             continue
@@ -254,7 +347,7 @@ def register_postcard_font(label):
 # -------------------------------
 def generate_postcard_pdf(filepath, data, guides=False, options=None):
     opt = dict(POSTCARD_DEFAULTS, **(options or {}))
-    font_name = register_postcard_font(opt["font"])
+    font_name = register_pdf_font(opt["font"])
     honorific = "" if opt["honorific"] in ("", "（なし）") else opt["honorific"]
     kanji_number = opt["kanji_number"]
 
@@ -311,7 +404,7 @@ def generate_postcard_pdf(filepath, data, guides=False, options=None):
 SETTINGS_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "print_settings.json")
 
 # 選択画面の設定の初期値
-DIALOG_DEFAULTS = dict(POSTCARD_DEFAULTS, kind="list", output="pdf", preview=True)
+DIALOG_DEFAULTS = dict(POSTCARD_DEFAULTS, **LIST_DEFAULTS, kind="list", output="pdf", preview=True)
 
 def load_print_settings():
     settings = dict(DIALOG_DEFAULTS)
@@ -375,7 +468,7 @@ def create_temp_pdf(data, kind="list", preview=False, options=None):
             generate_postcard_pdf(temp_path, data, guides=preview, options=options)
         else:
             temp_path = os.path.join(tempfile.gettempdir(), "member_list_preview.pdf")
-            generate_pdf(temp_path, data)
+            generate_pdf(temp_path, data, options=options)
     except Exception as e:
         messagebox.showerror("エラー", f"PDF生成に失敗しました。\n{e}")
         return None
@@ -466,10 +559,10 @@ def show_print_dialog(root, data):
     # ---- 印刷の種類 ----
     kind_frame = tk.LabelFrame(body, text="印刷の種類", padx=10, pady=5)
     kind_frame.pack(fill="x", pady=(0, 8))
-    tk.Radiobutton(kind_frame, text="会員一覧（A4横）", variable=kind_var, value="list",
-                   command=lambda: update_postcard_state()).pack(side="left")
+    tk.Radiobutton(kind_frame, text="会員一覧", variable=kind_var, value="list",
+                   command=lambda: update_kind_state()).pack(side="left")
     tk.Radiobutton(kind_frame, text="宛名葉書（縦書き）", variable=kind_var, value="postcard",
-                   command=lambda: update_postcard_state()).pack(side="left", padx=(20, 0))
+                   command=lambda: update_kind_state()).pack(side="left", padx=(20, 0))
 
     # ---- 対象 ----
     target_frame = tk.LabelFrame(body, text="対象", padx=10, pady=5)
@@ -545,6 +638,31 @@ def show_print_dialog(root, data):
 
     update_target_state()
 
+    # ---- 会員一覧の設定（会員一覧のときだけ有効） ----
+    list_frame = tk.LabelFrame(body, text="会員一覧の設定（会員一覧のときだけ有効）", padx=10, pady=5)
+    list_frame.pack(fill="x", pady=(0, 8))
+
+    orientation_var = tk.StringVar(
+        value=settings["list_orientation"] if settings["list_orientation"] in ("portrait", "landscape")
+        else LIST_DEFAULTS["list_orientation"])
+    list_fonts = available_list_fonts()
+    list_font_var = tk.StringVar(
+        value=settings["list_font"] if settings["list_font"] in list_fonts else list_fonts[0])
+
+    tk.Label(list_frame, text="用紙").grid(row=0, column=0, sticky="w")
+    list_radios = [
+        tk.Radiobutton(list_frame, text="A4 縦（1人2行）", variable=orientation_var, value="portrait"),
+        tk.Radiobutton(list_frame, text="A4 横（1人1行）", variable=orientation_var, value="landscape"),
+    ]
+    list_radios[0].grid(row=0, column=1, sticky="w", padx=(10, 0))
+    list_radios[1].grid(row=0, column=2, sticky="w", padx=(10, 0))
+
+    tk.Label(list_frame, text="フォント").grid(row=1, column=0, sticky="w")
+    for i, name in enumerate(list_fonts):
+        rb = tk.Radiobutton(list_frame, text=name, variable=list_font_var, value=name)
+        rb.grid(row=1, column=1 + i, sticky="w", padx=(10, 0))
+        list_radios.append(rb)
+
     # ---- 葉書の設定（宛名葉書のときだけ有効） ----
     pc_frame = tk.LabelFrame(body, text="葉書の設定（宛名葉書のときだけ有効）", padx=10, pady=5)
     pc_frame.pack(fill="x", pady=(0, 8))
@@ -585,8 +703,8 @@ def show_print_dialog(root, data):
     tk.Label(pc_frame, text="（＋で右・下へ、－で左・上へ移動。0.1mm単位）",
              fg="#555555").grid(row=4, column=0, columnspan=6, sticky="w")
 
-    # 会員一覧のときは葉書の設定を無効（灰色）にする
-    def update_postcard_state():
+    # 選んでいない印刷の種類の設定は無効（灰色）にする
+    def update_kind_state():
         is_postcard = kind_var.get() == "postcard"
         combo_state = "readonly" if is_postcard else "disabled"
         state = "normal" if is_postcard else "disabled"
@@ -595,8 +713,10 @@ def show_print_dialog(root, data):
         chk_kanji.config(state=state)
         spin_x.config(state=state)
         spin_y.config(state=state)
+        for rb in list_radios:
+            rb.config(state="disabled" if is_postcard else "normal")
 
-    update_postcard_state()
+    update_kind_state()
 
     # 位置調整の入力値を数値にする（範囲外・数値以外は None）
     def get_offset(var, label):
@@ -663,6 +783,8 @@ def show_print_dialog(root, data):
             "kanji_number": kanji_var.get(),
             "offset_x": offset_x,
             "offset_y": offset_y,
+            "list_orientation": orientation_var.get(),
+            "list_font": list_font_var.get(),
         }
 
         # 今回の設定を保存し、次回の選択画面で同じ設定から始める
