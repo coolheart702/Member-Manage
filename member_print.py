@@ -234,7 +234,7 @@ def register_postcard_font(label):
             if name not in pdfmetrics.getRegisteredFontNames():
                 pdfmetrics.registerFont(UnicodeCIDFont(name))
             return name
-        reg_name = "Postcard-" + os.path.splitext(name)[0]
+        reg_name = f"Postcard-{os.path.splitext(name)[0]}-{index}"
         if reg_name in pdfmetrics.getRegisteredFontNames():
             return reg_name
         path = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts", name)
