@@ -1053,6 +1053,39 @@ def show_print_preview(root, data, output="pdf", kind="list", options=None):
 
     win.bind("<Configure>", on_window_resize)
 
+    # ---- マウスホイールの操作 ----
+    #   ホイール　　　　：縦スクロール（ページの末尾・先頭でさらに回すと次・前のページへ）
+    #   Shift＋ホイール：横スクロール
+    #   Ctrl＋ホイール ：拡大・縮小
+    def on_mouse_wheel(event):
+        # Windows では1目盛りで delta が 120（上へ回すと正、下へ回すと負）
+        steps = -int(event.delta / 120)
+        if steps == 0:
+            return
+
+        if event.state & 0x0004:            # Ctrl キーが押されている
+            if steps < 0:
+                zoom_in()                   # 上へ回すと拡大
+            else:
+                zoom_out()                  # 下へ回すと縮小
+            return
+
+        if event.state & 0x0001:            # Shift キーが押されている
+            canvas.xview_scroll(steps * 3, "units")
+            return
+
+        top, bottom = canvas.yview()        # 今見えている範囲（0.0＝先頭、1.0＝末尾）
+        if steps > 0 and bottom >= 1.0 and state["page"] < total_pages - 1:
+            go_next()                       # 末尾でさらに下へ回したら次のページの先頭へ
+            canvas.yview_moveto(0.0)
+        elif steps < 0 and top <= 0.0 and state["page"] > 0:
+            go_prev()                       # 先頭でさらに上へ回したら前のページの末尾へ
+            canvas.yview_moveto(1.0)
+        else:
+            canvas.yview_scroll(steps * 3, "units")
+
+    win.bind("<MouseWheel>", on_mouse_wheel)
+
     # ---- 印刷 / 保存 / 中止 ボタン ----
     action_frame = tk.Frame(win, pady=10)
     action_frame.pack()
