@@ -46,11 +46,11 @@ LIST_FONT_CHOICES = ["MS 明朝", "MS ゴシック"]   # 会員一覧で選べ�
 #   2行目：〒番号 / 住所（2・3列目をつなげる） / 電話番号 / 空き
 LIST_PORTRAIT_HEADERS = [["ID", "氏名", "カナ", "生年月日", "性別"],
                          ["〒番号", "住所", "", "電話番号", ""]]
-LIST_PORTRAIT_WIDTHS = [22*mm, 51*mm, 76*mm, 32*mm, 11*mm]
+LIST_PORTRAIT_WIDTHS = [22*mm, 51*mm, 76*mm, 28.5*mm, 14.5*mm]
 
 # A4横の列幅（合計279mm = 297mm - 左10mm - 右8mm）
 LIST_LANDSCAPE_HEADERS = ["ID", "氏名", "カナ", "〒番号", "住所", "電話番号", "性別", "生年月日"]
-LIST_LANDSCAPE_WIDTHS = [12.3*mm, 39*mm, 57*mm, 18.9*mm, 92.3*mm, 27.8*mm, 10*mm, 21.7*mm]
+LIST_LANDSCAPE_WIDTHS = [12.3*mm, 39*mm, 57*mm, 18.9*mm, 92.3*mm, 26*mm, 13.5*mm, 20*mm]
 
 # 会員一覧の設定の初期値
 LIST_DEFAULTS = {
@@ -130,6 +130,18 @@ def generate_pdf(filepath, data, options=None):
                          para(r[4]), text(r[5]), para(r[6]), text(r[7])])
         widths = LIST_LANDSCAPE_WIDTHS
         header_rows = 1
+        style += [
+            # 見出し：ID・〒番号・電話番号・生年月日は中央揃え
+            ("ALIGN", (0, 0), (0, 0), "CENTER"),     # ID
+            ("ALIGN", (3, 0), (3, 0), "CENTER"),     # 郵便番号
+            ("ALIGN", (5, 0), (5, 0), "CENTER"),     # 電話番号
+            ("ALIGN", (7, 0), (7, 0), "CENTER"),     # 生年月日
+            # 明細（2行目から最終行）：ID・郵便番号・電話番号・生年月日は右揃え
+            ("ALIGN", (0, 1), (0, -1), "RIGHT"),     # 1列目 : ID
+            ("ALIGN", (3, 1), (3, -1), "RIGHT"),     # 4列目 : 郵便番号
+            ("ALIGN", (5, 1), (5, -1), "RIGHT"),     # 6列目 : 電話番号
+            ("ALIGN", (7, 1), (7, -1), "RIGHT"),     # 8列目 : 生年月日
+        ]
     else:
         page_size = pagesizes.A4
         rows = [list(row) for row in LIST_PORTRAIT_HEADERS]
@@ -145,6 +157,15 @@ def generate_pdf(filepath, data, options=None):
             ]
         widths = LIST_PORTRAIT_WIDTHS
         header_rows = 2
+        style += [
+            # 見出し：ID・〒番号・生年月日・電話番号は中央揃え
+            ("ALIGN", (0, 0), (0, 0), "CENTER"),     # ID
+            ("ALIGN", (0, 1), (0, 1), "CENTER"),      # 〒番号
+            ("ALIGN", (3, 0), (3, 1), "CENTER"),      # 生年月日（上段）・電話番号（下段）
+            # 明細（3行目から最終行）：ID・郵便番号・生年月日・電話番号は右揃え
+            ("ALIGN", (0, 2), (0, -1), "RIGHT"),     # 1列目 : ID (上段) ・郵便番号 (下段)
+            ("ALIGN", (3, 2), (3, -1), "RIGHT"),     # 4列目：生年月日（上段）・電話番号（下段）
+        ]
 
     # 見出し行：薄い灰色の背景、下に太線。各ページの先頭に繰り返す
     style += [
