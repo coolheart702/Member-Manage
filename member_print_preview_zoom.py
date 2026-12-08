@@ -22,6 +22,9 @@ import member_print  # 印刷処理（プレビュー・プリンター印刷・
 db_path = "./member.db"
 DB_NAME = db_path
 
+# 画面の標題（タイトルバーと画面上段の標題に共通で使う）
+APP_TITLE = "会員登録保守"
+
 #DB利用可否の状態
 is_closing = False
 
@@ -540,9 +543,14 @@ init_db()
 existing_ids = load_ids()
 
 root = tk.Tk()
-root.title("会員管理システム（印刷プレビュー・拡大縮小対応版）")
+root.title(APP_TITLE)
 root.geometry("700x420")
 root.protocol("WM_DELETE_WINDOW", on_closing)
+
+# ---- 標題（画面上段の中央） ----
+title_label = tk.Label(root, text=APP_TITLE, font=("Yu Gothic UI", 16, "bold"))
+title_label.pack(pady=(12, 0))
+ttk.Separator(root, orient="horizontal").pack(fill="x", padx=20, pady=(8, 0))
 
 frame = tk.Frame(root,padx=20,pady=15)
 frame.pack(fill="x")
