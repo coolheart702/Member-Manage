@@ -5,4 +5,5 @@ rem "%~dp0" は「このバッチファイルが存在するフォルダの絶対パス」に自動で置き換わ
 rem これによりバッチファイルをどの場所から実行しても同じフォルダ内にある member_print_preview_zoom.py を確実に指定できる。
 
 python "%~dp0member_print_preview_zoom.py"
+
 rem pause
