@@ -13,6 +13,7 @@ from tkinter import font
 
 import sqlite3
 import datetime
+import unicodedata
 
 import member_print  # 印刷処理（プレビュー・プリンター印刷・PDF保存）
 
@@ -255,6 +256,16 @@ def on_id_selected(event=None):
                 break
 
 # -------------------------------
+# 郵便番号の整形
+# -------------------------------
+def normalize_zip(text):
+    """郵便番号を NNN-NNNN の形に整える。7桁の数字にならないときはそのまま返す"""
+    digits = "".join(ch for ch in unicodedata.normalize("NFKC", text) if ch.isdigit())
+    if len(digits) == 7:
+        return f"{digits[:3]}-{digits[3:]}"
+    return text.strip()
+
+# -------------------------------
 # 性別選択時
 # -------------------------------
 def on_gender_selected(event=None):
@@ -374,6 +385,10 @@ def validate():
         except:
             messagebox.showerror("エラー","日付形式YYYY-MM-DD")
             return False
+    # 郵便番号を NNN-NNNN の形に整えて欄に戻す（保存はこの欄の値を使う）
+    zip_text = normalize_zip(entry_zip.get())
+    entry_zip.delete(0, tk.END)
+    entry_zip.insert(0, zip_text)
     return True
 
 # -------------------------------
