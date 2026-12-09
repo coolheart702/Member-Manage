@@ -15,7 +15,8 @@ import sqlite3
 import datetime
 import unicodedata
 
-import member_print  # 印刷処理（プレビュー・プリンター印刷・PDF保存）
+import member_print    # 印刷処理（プレビュー・プリンター印刷・PDF保存）
+import zipcode_lookup  # 郵便番号から住所を検索
 
 #-------------------------------------------------------------------
 # 広域変数の設定
@@ -264,6 +265,127 @@ def normalize_zip(text):
     if len(digits) == 7:
         return f"{digits[:3]}-{digits[3:]}"
     return text.strip()
+
+# -------------------------------
+# 郵便番号から住所を検索
+# -------------------------------
+zip_notice_shown = False    # 「郵便番号データがない」の案内を表示したか（1回だけ表示する）
+
+def choose_address(candidates):
+    """住所の候補が複数あるときに選択画面を出す。選んだ住所を返す（キャンセル時は None）"""
+    dlg = tk.Toplevel(root)
+    dlg.title("住所の選択")
+    dlg.transient(root)
+    dlg.resizable(False, False)
+
+    tk.Label(dlg, text="この郵便番号には複数の住所があります。選んでください。",
+             anchor="w").pack(fill="x", padx=10, pady=(10, 4))
+
+    list_frame = tk.Frame(dlg)
+    list_frame.pack(fill="both", expand=True, padx=10)
+    width = max(40, max(len(a) for a in candidates) * 2 + 2)   # 全角1文字を2として幅を決める
+    listbox = tk.Listbox(list_frame, width=min(width, 80),
+                         height=min(len(candidates), 12), exportselection=False)
+    listbox.pack(side="left", fill="both", expand=True)
+    if len(candidates) > 12:
+        scroll = tk.Scrollbar(list_frame, orient="vertical", command=listbox.yview)
+        scroll.pack(side="right", fill="y")
+        listbox.config(yscrollcommand=scroll.set)
+    for address in candidates:
+        listbox.insert(tk.END, address)
+    listbox.selection_set(0)
+    listbox.activate(0)
+
+    result = {"address": None}
+
+    def on_ok(event=None):
+        selected = listbox.curselection()
+        if selected:
+            result["address"] = listbox.get(selected[0])
+        dlg.destroy()
+
+    btn_area = tk.Frame(dlg, pady=10)
+    btn_area.pack()
+    btn_ok = tk.Button(btn_area, text="OK", width=10, command=on_ok)
+    btn_cancel = tk.Button(btn_area, text="キャンセル", width=10, command=dlg.destroy)
+    btn_ok.pack(side="left", padx=5)
+    btn_cancel.pack(side="left", padx=5)
+
+    listbox.bind("<Return>", on_ok)                  # Enterキーで決定
+    listbox.bind("<Double-Button-1>", on_ok)         # ダブルクリックで決定
+    for b in (btn_ok, btn_cancel):
+        b.bind("<Return>", lambda e: e.widget.invoke())
+    dlg.bind("<Escape>", lambda e: dlg.destroy())    # Escキーでキャンセル
+
+    # 本体画面の中央に表示する
+    dlg.update_idletasks()
+    x = root.winfo_rootx() + (root.winfo_width() - dlg.winfo_width()) // 2
+    y = root.winfo_rooty() + (root.winfo_height() - dlg.winfo_height()) // 2
+    dlg.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+    dlg.grab_set()
+    listbox.focus_set()
+    dlg.wait_window()
+    return result["address"]
+
+def lookup_zip_address():
+    """郵便番号の欄を整え、郵便番号データから住所を探して住所の欄に入れる"""
+    global zip_notice_shown
+
+    zip_text = entry_zip.get().strip()
+    if not zip_text:
+        return
+
+    # 郵便番号の欄を NNN-NNNN の形に整える
+    zip_text = normalize_zip(zip_text)
+    entry_zip.delete(0, tk.END)
+    entry_zip.insert(0, zip_text)
+
+    try:
+        candidates = zipcode_lookup.lookup_address(zip_text)
+    except sqlite3.Error as e:
+        messagebox.showerror("エラー", f"郵便番号データを読み込めませんでした。\n{e}")
+        return
+
+    # 郵便番号データがない：最初の1回だけ案内する
+    if candidates is None:
+        if not zip_notice_shown:
+            zip_notice_shown = True
+            messagebox.showinfo(
+                "郵便番号データがありません",
+                "郵便番号データ（zipcode.db）がないため、住所の検索はできません。\n"
+                "zipcode_update.bat を実行すると使えるようになります。")
+        return
+
+    # 見つからない：何もしない
+    if not candidates:
+        return
+
+    # 住所の欄がすでに検索結果の住所で始まっているとき（番地まで入力済みなど）は何もしない
+    current = entry_address.get().strip()
+    if any(current.startswith(a) for a in candidates):
+        return
+
+    # 1件ならそのまま、複数なら選択画面で選ぶ
+    address = candidates[0] if len(candidates) == 1 else choose_address(candidates)
+    if not address:
+        return
+
+    # 住所の欄に別の内容が入っているときは、置き換えてよいか確認する
+    if current and not messagebox.askyesno(
+            "住所の確認",
+            f"住所を検索結果に置き換えますか。\n\n現在の住所：{current}\n検索結果　：{address}"):
+        return
+
+    entry_address.delete(0, tk.END)
+    entry_address.insert(0, address)
+
+def zip_lookup_and_next(event):
+    """郵便番号の欄で Enter・Tab：住所を検索してから次の欄（住所）へ移り、カーソルを末尾に置く"""
+    lookup_zip_address()
+    entry_address.focus_set()
+    entry_address.icursor(tk.END)
+    return "break"
 
 # -------------------------------
 # 性別選択時
@@ -682,9 +804,13 @@ btn_print.grid(row=0,column=4,padx=5)
 btn_exit.grid(row=0, column=5, padx=5)
 
 # 各入力フィールドにフォーカス移動キーの動作を定義
-for w in [entry_name, entry_kana, entry_zip, entry_address, entry_phone]:
+for w in [entry_name, entry_kana, entry_address, entry_phone]:
     w.bind("<Return>", focus_next)
     w.bind("<Tab>", focus_next)
+
+# 郵便番号の欄：Enter・Tabで住所を検索してから住所の欄へ移る
+entry_zip.bind("<Return>", zip_lookup_and_next)
+entry_zip.bind("<Tab>", zip_lookup_and_next)
 
 # Shift+Tabで前のフィールドへ戻る
 for w in [combo_id, entry_name, entry_kana, entry_zip, entry_address, entry_phone, combo_gender, entry_birthday]:
