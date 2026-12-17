@@ -570,19 +570,20 @@ def update_data():
 # 削除
 # -------------------------------
 def delete_data():
-#    global conn
     id_part = extract_id(combo_id.get())
 
-    if not extract_id(combo_id.get()).isdigit(): return
+    if not id_part.isdigit(): return
 
-    if messagebox.askyesno("確認","削除しますか？"):
-        conn = get_conn()
-        conn.execute("DELETE FROM MEMBER WHERE ID=?",(extract_id(combo_id.get()),))
+    # 「いいえ」を選んだときは何も変えずに戻る
+    if not messagebox.askyesno("確認","削除しますか？"): return
 
-        conn.commit()
-        conn.close()
+    conn = get_conn()
+    conn.execute("DELETE FROM MEMBER WHERE ID=?",(id_part,))
 
-        refresh_all()
+    conn.commit()
+    conn.close()
+
+    refresh_all()
 
     # まだMEMBERレコードが残っていれば先頭のIDを選択
     if existing_ids:
